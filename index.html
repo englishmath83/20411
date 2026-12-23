@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>스마트 재고 관리 모니터링 시스템 (초음파 센서 탐구)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js (데이터 시각화) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Tone.js (부저 경고음 백업) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <!-- Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Google Fonts: Noto Sans KR -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+            background-color: #f1f5f9;
+        }
+        /* 초음파 파동 애니메이션 */
+        @keyframes pulseWave {
+            0% { transform: scaleY(0.2); opacity: 0.9; }
+            100% { transform: scaleY(1); opacity: 0; }
+        }
+        .ultrasonic-wave {
+            animation: pulseWave 1.5s infinite ease-out;
+            transform-origin: top center;
+        }
+        /* 경고 시 깜빡이는 효과 */
+        @keyframes alarmBlink {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            50% { box-shadow: 0 0 25px 8px rgba(239, 68, 68, 0.9); }
+        }
+        .alarm-active {
+            animation: alarmBlink 0.8s infinite;
+        }
+        /* 커스텀 스크롤바 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    </style>
+</head>
+<body class="text-slate-800 min-h-screen flex flex-col">
+
+    <!-- 상단 헤더 -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row justify-between items-center gap-3">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xl shadow-md">
+                    <i class="fa-solid fa-boxes-stacked"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg sm:text-xl font-bold text-slate-900">스마트 재고 관리 시스템</h1>
+                    <p class="text-xs text-slate-500">초음파 센서 기반 거리 측정 · 알림 · 데이터 분석</p>
+                </div>
+            </div>
+            
+            <div class="flex flex-wrap items-center gap-2">
+                <!-- 부저 소리 ON/OFF 토글 -->
+                <button id="soundToggleBtn" class="px-3 py-2 rounded-xl text-sm font-semibold border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center gap-2 transition">
+                    <i class="fa-solid fa-volume-high text-blue-600" id="soundIcon"></i>
+                    <span id="soundText">부저 소리 켜짐</span>
+                </button>
+                <!-- 아두이노 연결 버튼 (Web Serial API) -->
+                <button id="serialConnectBtn" class="px-3 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-2 shadow-sm transition">
+                    <i class="fa-brands fa-usb"></i>
+                    <span>아두이노 연결</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 메인 컨텐츠 -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 w-full space-y-6">
+
+        <!-- 1. 상단 상태 요약 카드 (LED & 부저 상태 포함) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <!-- 현재 측정 거리 -->
+            <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex items-center justify-between">
+                <div>
+                    <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">현재 측정 거리</p>
+                    <div class="flex items-baseline gap-1 mt-1">
+                        <span id="currentDistanceText" class="text-3xl font-black text-slate-900">5.0</span>
+                        <span class="text-sm font-bold text-slate-500">cm</span>
+                    </div>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl">
+                    <i class="fa-solid fa-ruler-vertical"></i>
+                </div>
+            </div>
+
+            <!-- 재고 상태 판정 (LED 시각화) -->
+            <div id="statusCard" class="bg-white rounded-2xl p-5 shadow-sm border border-emerald-200 flex items-center justify-between transition-all">
+                <div>
+                    <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">재고 상태 (LED)</p>
+                    <div class="flex items-center gap-2 mt-1">
+                        <span id="statusLedDot" class="w-4 h-4 rounded-full bg-emerald-500 shadow-sm"></span>
+                        <span id="statusBadgeText" class="text-2xl font-black text-emerald-600">충분 (정상)</span>
+                    </div>
+                </div>
+                <div id="statusIconBox" class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl">
+                    <i class="fa-solid fa-circle-check"></i>
+                </div>
+            </div>
+
+            <!-- 부저 작동 상태 -->
+            <div id="buzzerCard" class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex items-center justify-between transition-all">
+                <div>
+                    <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">경고 부저 상태</p>
+                    <div class="flex items-center gap-2 mt-1">
+                        <span id="buzzerStatusText" class="text-2xl font-black text-slate-400">대기 (OFF)</span>
+                    </div>
+                </div>
+                <div id="buzzerIconBox" class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center text-2xl">
+                    <i class="fa-solid fa-bell-slash"></i>
+                </div>
+            </div>
+
+            <!-- 저장된 데이터 및 부족 발생 횟수 -->
+            <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex items-center justify-between">
+                <div>
+                    <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">기록된 데이터 / 부족 경고</p>
+                    <div class="flex items-baseline gap-2 mt-1">
+                        <span id="totalLogsText" class="text-2xl font-black text-slate-900">0</span>
+                        <span class="text-xs text-slate-400">건</span>
+                        <span class="text-slate-300">|</span>
+                        <span id="lowStockCountText" class="text-2xl font-black text-rose-600">0</span>
+                        <span class="text-xs text-rose-500 font-semibold">회 경고</span>
+                    </div>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl">
+                    <i class="fa-solid fa-database"></i>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. 중앙 섹션: 보관함 시뮬레이터 & 실시간 제어 -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            
+            <!-- 왼쪽: 보관함 & 초음파 센서 실시간 단면도 (5 cols) -->
+            <div class="lg:col-span-5 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-col">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-warehouse text-blue-600"></i>
+                        보관함 설치 구조 및 작동 원리
+                    </h2>
+                    <span id="modeBadge" class="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-700">시뮬레이션 모드</span>
+                </div>
+
+                <!-- 보관함 시각화 영역 -->
+                <div class="relative bg-slate-100 border-4 border-slate-300 rounded-xl h-72 flex flex-col justify-between overflow-hidden shadow-inner">
+                    <!-- 천장 초음파 센서 -->
+                    <div class="relative z-20 flex flex-col items-center pt-1">
+                        <div class="bg-blue-700 text-white px-4 py-1.5 rounded-md shadow-md flex items-center gap-3 border-2 border-blue-900">
+                            <div class="w-5 h-5 rounded-full bg-slate-200 border-2 border-slate-500 shadow-inner"></div>
+                            <div class="w-5 h-5 rounded-full bg-slate-200 border-2 border-slate-500 shadow-inner"></div>
+                        </div>
+                        <span class="text-[10px] font-bold text-slate-600 bg-white/90 px-1.5 rounded mt-0.5 shadow-sm">HC-SR04 초음파 센서</span>
+                    </div>
+
+                    <!-- 초음파 파동 & 거리 표시선 -->
+                    <div id="waveContainer" class="absolute top-12 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-10 transition-all duration-300" style="height: 20%;">
+                        <div class="w-24 h-full bg-gradient-to-b from-blue-400/40 to-transparent rounded-b-full ultrasonic-wave"></div>
+                        <div class="absolute top-0 bottom-0 w-0.5 border-l-2 border-dashed border-blue-500"></div>
+                        <span id="visualDistanceTag" class="absolute top-1/2 -translate-y-1/2 left-4 bg-blue-600 text-white text-xs font-bold px-2 py-0.5 rounded shadow whitespace-nowrap">5.0cm</span>
+                    </div>
+
+                    <!-- 기준선 표시 (10cm 주의 / 15cm 경고) -->
+                    <div class="absolute left-0 right-0 border-t border-dashed border-amber-400 z-0 flex justify-end pr-2" style="top: 52%;">
+                        <span class="text-[10px] text-amber-600 font-bold bg-slate-100/90 px-1 -mt-2">주의 (10cm)</span>
+                    </div>
+                    <div id="thresholdLineVisual" class="absolute left-0 right-0 border-t-2 border-dashed border-rose-500 z-0 flex justify-end pr-2" style="top: 72%;">
+                        <span id="thresholdLineLabel" class="text-[10px] text-rose-600 font-bold bg-slate-100/90 px-1 -mt-2">경고 기준 (15cm)</span>
+                    </div>
+
+                    <!-- 재고 박스 영역 (거리값에 따라 높이가 동적으로 변함) -->
+                    <div id="boxArea" class="relative z-10 w-full px-4 pb-2 flex items-end justify-center gap-2 transition-all duration-300" style="height: 68%;">
+                        <!-- JS로 박스가 채워짐 -->
+                    </div>
+                </div>
+
+                <!-- 시뮬레이션 제어 컨트롤러 -->
+                <div class="mt-4 space-y-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                    <div>
+                        <div class="flex justify-between text-sm font-bold mb-1">
+                            <label for="distanceSlider" class="text-slate-700">센서 ↔ 박스 거리 조절</label>
+                            <span id="sliderValueLabel" class="text-blue-600">5.0 cm</span>
+                        </div>
+                        <input id="distanceSlider" type="range" min="3" max="22" step="0.5" value="5" class="w-full h-2.5 bg-slate-300 rounded-lg appearance-none cursor-pointer accent-blue-600">
+                        <div class="flex justify-between text-[11px] text-slate-500 mt-1">
+                            <span>가까움 (재고 충분)</span>
+                            <span>10cm</span>
+                            <span>멈 (재고 부족)</span>
+                        </div>
+                    </div>
+
+                    <!-- 빠른 프리셋 버튼 -->
+                    <div class="grid grid-cols-3 gap-2">
+                        <button type="button" onclick="setSimulatedDistance(5)" class="py-2 rounded-lg text-xs font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-800 transition border border-emerald-300">
+                            재고 충분 (~5cm)
+                        </button>
+                        <button type="button" onclick="setSimulatedDistance(10)" class="py-2 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-800 transition border border-amber-300">
+                            재고 보통 (~10cm)
+                        </button>
+                        <button type="button" onclick="setSimulatedDistance(16.5)" class="py-2 rounded-lg text-xs font-bold bg-rose-100 hover:bg-rose-200 text-rose-800 transition border border-rose-300">
+                            재고 부족 (15cm↑)
+                        </button>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                        <div class="flex items-center gap-2">
+                            <label for="thresholdInput" class="text-xs font-bold text-slate-600">부족 경고 기준(cm):</label>
+                            <input id="thresholdInput" type="number" min="8" max="20" step="0.5" value="15" class="w-16 px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-white text-center">
+                        </div>
+                        <button id="autoSimBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 transition">
+                            <i class="fa-solid fa-play" id="autoSimIcon"></i>
+                            <span id="autoSimText">자동 측정 시작</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 오른쪽: 데이터 분석 및 시각화 그래프 (7 cols) -->
+            <div class="lg:col-span-7 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-col">
+                <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2 mb-4">
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                            <i class="fa-solid fa-chart-line text-indigo-600"></i>
+                            시간에 따른 재고 거리 변화 그래프
+                        </h2>
+                        <p class="text-xs text-slate-500">거리가 높아질수록(빨간 기준선 돌파) 재고가 부족해짐을 의미합니다.</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button id="recordNowBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition">
+                            <i class="fa-solid fa-plus mr-1"></i>현재 값 기록
+                        </button>
+                        <button id="clearDataBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 transition">
+                            <i class="fa-solid fa-rotate-right mr-1"></i>초기화
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Chart.js 캔버스 -->
+                <div class="relative flex-1 min-h-[280px] w-full">
+                    <canvas id="inventoryChart"></canvas>
+                </div>
+
+                <!-- 데이터 분석 요약 인사이트 -->
+                <div class="mt-4 grid grid-cols-3 gap-3 bg-indigo-50/70 p-3 rounded-xl border border-indigo-100 text-center">
+                    <div>
+                        <p class="text-[11px] font-semibold text-indigo-600">평균 거리</p>
+                        <p id="avgDistanceText" class="text-lg font-black text-slate-800">- cm</p>
+                    </div>
+                    <div>
+                        <p class="text-[11px] font-semibold text-emerald-600">최소 거리 (최대 재고)</p>
+                        <p id="minDistanceText" class="text-lg font-black text-slate-800">- cm</p>
+                    </div>
+                    <div>
+                        <p class="text-[11px] font-semibold text-rose-600">최대 거리 (최소 재고)</p>
+                        <p id="maxDistanceText" class="text-lg font-black text-slate-800">- cm</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. 하단 섹션: 재고 데이터 저장 로그 테이블 -->
+        <section class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+            <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-3 mb-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-table-list text-slate-700"></i>
+                        재고 측정 데이터 기록 (저장 로그)
+                    </h2>
+                    <p class="text-xs text-slate-500">측정된 거리와 재고 상태가 시간순으로 저장됩니다. CSV 파일로 내려받아 엑셀에서 분석할 수 있습니다.</p>
+                </div>
+                <button id="exportCsvBtn" type="button" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-2 transition shadow-sm">
+                    <i class="fa-solid fa-file-csv text-sm"></i>
+                    <span>CSV 데이터 다운로드</span>
+                </button>
+            </div>
+
+            <div class="overflow-x-auto max-h-64 rounded-xl border border-slate-200">
+                <table class="w-full text-sm text-left">
+                    <thead class="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 border-b border-slate-200">
+                        <tr>
+                            <th class="px-4 py-3 font-bold">번호</th>
+                            <th class="px-4 py-3 font-bold">측정 시간</th>
+                            <th class="px-4 py-3 font-bold">측정 거리 (cm)</th>
+                            <th class="px-4 py-3 font-bold">기준값 (cm)</th>
+                            <th class="px-4 py-3 font-bold">재고 상태</th>
+                            <th class="px-4 py-3 font-bold">부저 알림</th>
+                        </tr>
+                    </thead>
+                    <tbody id="logTableBody" class="divide-y divide-slate-100">
+                        <!-- JS로 데이터 행 추가 -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- 알림 메시지 토스트 (alert 대체) -->
+    <div id="toastBox" class="fixed bottom-5 right-5 z-50 transform translate-y-20 opacity-0 transition-all duration-300 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-3 text-sm font-medium max-w-sm pointer-events-none">
+        <i id="toastIcon" class="fa-solid fa-circle-info text-blue-400"></i>
+        <span id="toastMessage">알림 메시지</span>
+    </div>
+
+    <script>
+        // --- 전역 상태 변수 ---
+        let currentDistance = 5.0;
+        let thresholdDistance = 15.0;
+        let isSoundEnabled = true; // 기본값 켜짐
+        let isAutoSimulating = false;
+        let autoSimInterval = null;
+        let buzzerLoopInterval = null;
+        let inventoryLogs = [];
+        let lowStockAlertCount = 0;
+        let lastAlertState = false;
+        let synth = null;
+        let audioCtx = null;
+        let serialPort = null;
+        let serialReader = null;
+
+        // --- 토스트 알림 함수 ---
+        let toastTimeout = null;
+        function showToast(message, type = 'info') {
+            const toastBox = document.getElementById('toastBox');
+            const toastMsg = document.getElementById('toastMessage');
+            const toastIcon = document.getElementById('toastIcon');
+            toastMsg.textContent = message;
+
+            if (type === 'success') {
+                toastIcon.className = 'fa-solid fa-circle-check text-emerald-400';
+            } else if (type === 'warning') {
+                toastIcon.className = 'fa-solid fa-triangle-exclamation text-rose-400';
+            } else {
+                toastIcon.className = 'fa-solid fa-circle-info text-blue-400';
+            }
+
+            toastBox.classList.remove('translate-y-20', 'opacity-0');
+            clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toastBox.classList.add('translate-y-20', 'opacity-0');
+            }, 3000);
+        }
+
+        // --- 부저 소리 (Web Audio API + Tone.js 이중 보장) ---
+        async function ensureAudioUnlocked() {
+            try {
+                if (!audioCtx) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    if (AudioContextClass) audioCtx = new AudioContextClass();
+                }
+                if (audioCtx && audioCtx.state === 'suspended') {
+                    await audioCtx.resume();
+                }
+            } catch (e) {}
+            try {
+                if (typeof Tone !== 'undefined' && Tone.context.state !== 'running') {
+                    await Tone.start();
+                }
+            } catch (e) {}
+        }
+
+        function playBuzzerBeep() {
+            if (!isSoundEnabled) return;
+            ensureAudioUnlocked();
+
+            try {
+                if (audioCtx) {
+                    const oscillator = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    oscillator.type = 'square';
+                    oscillator.frequency.setValueAtTime(880, audioCtx.currentTime);
+                    gainNode.gain.setValueAtTime(0.15, audioCtx.currentTime);
+                    gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.22);
+                    oscillator.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    oscillator.start();
+                    oscillator.stop(audioCtx.currentTime + 0.22);
+                    return;
+                }
+            } catch (err) {
+                console.error('Web Audio 오류:', err);
+            }
+
+            try {
+                if (!synth && typeof Tone !== 'undefined') {
+                    synth = new Tone.Synth({
+                        oscillator: { type: 'square' },
+                        envelope: { attack: 0.01, decay: 0.1, sustain: 0.1, release: 0.1 }
+                    }).toDestination();
+                }
+                if (synth) synth.triggerAttackRelease('A5', '0.18');
+            } catch (err) {
+                console.error('Tone.js 오류:', err);
+            }
+        }
+
+        function updateBuzzerSoundLoop(isLowStock) {
+            if (isLowStock && isSoundEnabled) {
+                if (!buzzerLoopInterval) {
+                    playBuzzerBeep();
+                    buzzerLoopInterval = setInterval(playBuzzerBeep, 900);
+                }
+            } else {
+                if (buzzerLoopInterval) {
+                    clearInterval(buzzerLoopInterval);
+                    buzzerLoopInterval = null;
+                }
+            }
+        }
+
+        // --- Chart.js 초기화 ---
+        const ctx = document.getElementById('inventoryChart').getContext('2d');
+        const inventoryChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: '측정 거리 (cm)',
+                        data: [],
+                        borderColor: '#2563eb',
+                        backgroundColor: 'rgba(37, 99, 235, 0.12)',
+                        borderWidth: 3,
+                        pointBackgroundColor: '#2563eb',
+                        pointRadius: 4,
+                        tension: 0.3,
+                        fill: true
+                    },
+                    {
+                        label: '재고 부족 기준선 (cm)',
+                        data: [],
+                        borderColor: '#ef4444',
+                        borderWidth: 2,
+                        borderDash: [6, 6],
+                        pointRadius: 0,
+                        fill: false
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 250 },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        max: 24,
+                        title: { display: true, text: '센서 ~ 박스 거리 (cm)', font: { weight: 'bold' } }
+                    },
+                    x: {
+                        title: { display: true, text: '측정 시간', font: { weight: 'bold' } }
+                    }
+                },
+                plugins: {
+                    legend: { position: 'top' }
+                }
+            }
+        });
+
+        // --- 보관함 박스 SVG 생성 ---
+        function renderBoxes(distance) {
+            const boxArea = document.getElementById('boxArea');
+            // 거리 3cm일 때 높이 74%, 거리 22cm일 때 높이 14%로 자연스럽게 조절
+            const ratio = Math.max(0, Math.min(1, (22 - distance) / (22 - 3)));
+            const boxHeightPct = Math.round(14 + ratio * 58);
+            boxArea.style.height = `${boxHeightPct}%`;
+
+            // 거리에 따라 박스 색상 약간 강조 (부족 시 빨간 테두리)
+            const isLow = distance >= thresholdDistance;
+            const borderColor = isLow ? 'border-rose-500' : 'border-amber-700';
+
+            boxArea.innerHTML = '';
+            for (let i = 0; i < 3; i++) {
+                const box = document.createElement('div');
+                box.className = `flex-1 h-full bg-gradient-to-b from-amber-300 to-amber-500 border-2 ${borderColor} rounded-t-md shadow-inner flex flex-col items-center justify-center relative overflow-hidden transition-colors duration-300`;
+                box.innerHTML = `
+                    <div class="absolute top-0 left-0 right-0 h-2 bg-amber-600/40"></div>
+                    <i class="fa-solid fa-bottle-water text-amber-800/60 text-2xl sm:text-3xl"></i>
+                    <span class="text-[10px] font-bold text-amber-900/70 mt-1 hidden sm:block">재고 박스</span>
+                `;
+                boxArea.appendChild(box);
+            }
+        }
+
+        // --- UI 전체 업데이트 함수 ---
+        function updateUI(distance, shouldLog = false) {
+            currentDistance = Math.round(distance * 10) / 10;
+
+            // 슬라이더 & 숫자 텍스트 반영
+            document.getElementById('currentDistanceText').textContent = currentDistance.toFixed(1);
+            document.getElementById('sliderValueLabel').textContent = `${currentDistance.toFixed(1)} cm`;
+            document.getElementById('distanceSlider').value = currentDistance;
+            document.getElementById('visualDistanceTag').textContent = `${currentDistance.toFixed(1)}cm`;
+
+            // 초음파 파동 높이 조절 (박스에 닿는 느낌)
+            const ratio = Math.max(0, Math.min(1, (22 - currentDistance) / (22 - 3)));
+            const waveHeightPct = Math.max(12, Math.round(72 - ratio * 52));
+            document.getElementById('waveContainer').style.height = `${waveHeightPct}%`;
+
+            // 경고 기준선 위치 반영
+            const thRatio = Math.max(0, Math.min(1, (22 - thresholdDistance) / (22 - 3)));
+            const thTopPct = Math.round(80 - thRatio * 58);
+            document.getElementById('thresholdLineVisual').style.top = `${thTopPct}%`;
+            document.getElementById('thresholdLineLabel').textContent = `경고 기준 (${thresholdDistance}cm)`;
+
+            // 박스 그림 렌더링
+            renderBoxes(currentDistance);
+
+            // 상태 판정 (충분 / 보통 / 부족)
+            const statusCard = document.getElementById('statusCard');
+            const statusLedDot = document.getElementById('statusLedDot');
+            const statusBadgeText = document.getElementById('statusBadgeText');
+            const statusIconBox = document.getElementById('statusIconBox');
+            const buzzerCard = document.getElementById('buzzerCard');
+            const buzzerStatusText = document.getElementById('buzzerStatusText');
+            const buzzerIconBox = document.getElementById('buzzerIconBox');
+
+            let stateName = '충분 (정상)';
+            let isLowStock = false;
+
+            if (currentDistance >= thresholdDistance) {
+                stateName = '부족 (경고)';
+                isLowStock = true;
+                statusCard.className = 'bg-rose-50 rounded-2xl p-5 shadow-sm border-2 border-rose-400 flex items-center justify-between transition-all alarm-active';
+                statusLedDot.className = 'w-4 h-4 rounded-full bg-rose-600 shadow-sm animate-ping';
+                statusBadgeText.className = 'text-2xl font-black text-rose-600';
+                statusBadgeText.textContent = stateName;
+                statusIconBox.className = 'w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center text-2xl';
+                statusIconBox.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i>';
+
+                buzzerCard.className = 'bg-rose-50 rounded-2xl p-5 shadow-sm border-2 border-rose-400 flex items-center justify-between transition-all';
+                buzzerStatusText.className = 'text-2xl font-black text-rose-600';
+                buzzerStatusText.textContent = '울림 (ON)';
+                buzzerIconBox.className = 'w-12 h-12 rounded-2xl bg-rose-600 text-white flex items-center justify-center text-2xl animate-bounce';
+                buzzerIconBox.innerHTML = '<i class="fa-solid fa-bell"></i>';
+            } else if (currentDistance >= 10) {
+                stateName = '보통 (주의)';
+                statusCard.className = 'bg-white rounded-2xl p-5 shadow-sm border border-amber-300 flex items-center justify-between transition-all';
+                statusLedDot.className = 'w-4 h-4 rounded-full bg-amber-400 shadow-sm';
+                statusBadgeText.className = 'text-2xl font-black text-amber-600';
+                statusBadgeText.textContent = stateName;
+                statusIconBox.className = 'w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl';
+                statusIconBox.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i>';
+
+                buzzerCard.className = 'bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex items-center justify-between transition-all';
+                buzzerStatusText.className = 'text-2xl font-black text-slate-400';
+                buzzerStatusText.textContent = '대기 (OFF)';
+                buzzerIconBox.className = 'w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center text-2xl';
+                buzzerIconBox.innerHTML = '<i class="fa-solid fa-bell-slash"></i>';
+            } else {
+                stateName = '충분 (정상)';
+                statusCard.className = 'bg-white rounded-2xl p-5 shadow-sm border border-emerald-200 flex items-center justify-between transition-all';
+                statusLedDot.className = 'w-4 h-4 rounded-full bg-emerald-500 shadow-sm';
+                statusBadgeText.className = 'text-2xl font-black text-emerald-600';
+                statusBadgeText.textContent = stateName;
+                statusIconBox.className = 'w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl';
+                statusIconBox.innerHTML = '<i class="fa-solid fa-circle-check"></i>';
+
+                buzzerCard.className = 'bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex items-center justify-between transition-all';
+                buzzerStatusText.className = 'text-2xl font-black text-slate-400';
+                buzzerStatusText.textContent = '대기 (OFF)';
+                buzzerIconBox.className = 'w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center text-2xl';
+                buzzerIconBox.innerHTML = '<i class="fa-solid fa-bell-slash"></i>';
+            }
+
+            // 경고 진입 시 카운트 증가
+            if (isLowStock && !lastAlertState) {
+                lowStockAlertCount++;
+                document.getElementById('lowStockCountText').textContent = lowStockAlertCount;
+                showToast(`경고! 거리(${currentDistance}cm)가 기준(${thresholdDistance}cm)을 초과했습니다.`, 'warning');
+            }
+            lastAlertState = isLowStock;
+
+            // 부저 루프 제어
+            updateBuzzerSoundLoop(isLowStock);
+
+            // 데이터 로그 저장
+            if (shouldLog) {
+                recordLog(currentDistance, thresholdDistance, stateName, isLowStock);
+            }
+        }
+
+        // --- 데이터 기록 및 그래프/표 갱신 ---
+        function recordLog(distance, threshold, stateName, isLowStock) {
+            const now = new Date();
+            const timeStr = now.toTimeString().split(' ')[0];
+
+            const entry = {
+                id: inventoryLogs.length + 1,
+                time: timeStr,
+                distance: distance,
+                threshold: threshold,
+                state: stateName,
+                buzzer: isLowStock ? 'ON (경고)' : 'OFF'
+            };
+            inventoryLogs.push(entry);
+
+            // 요약 업데이트
+            document.getElementById('totalLogsText').textContent = inventoryLogs.length;
+
+            // 통계 계산
+            const distances = inventoryLogs.map(l => l.distance);
+            const avg = distances.reduce((a, b) => a + b, 0) / distances.length;
+            const min = Math.min(...distances);
+            const max = Math.max(...distances);
+            document.getElementById('avgDistanceText').textContent = `${avg.toFixed(1)} cm`;
+            document.getElementById('minDistanceText').textContent = `${min.toFixed(1)} cm`;
+            document.getElementById('maxDistanceText').textContent = `${max.toFixed(1)} cm`;
+
+            // 차트 갱신 (최대 20개 최근 데이터 표시)
+            const recent = inventoryLogs.slice(-20);
+            inventoryChart.data.labels = recent.map(l => l.time);
+            inventoryChart.data.datasets[0].data = recent.map(l => l.distance);
+            inventoryChart.data.datasets[1].data = recent.map(l => l.threshold);
+            inventoryChart.update();
+
+            // 테이블 맨 위에 새 행 추가
+            const tbody = document.getElementById('logTableBody');
+            const tr = document.createElement('tr');
+            tr.className = isLowStock ? 'bg-rose-50/70' : 'hover:bg-slate-50';
+            const badgeClass = isLowStock
+                ? 'bg-rose-100 text-rose-700'
+                : (distance >= 10 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700');
+
+            tr.innerHTML = `
+                <td class="px-4 py-2.5 font-semibold text-slate-600">${entry.id}</td>
+                <td class="px-4 py-2.5 text-slate-600">${entry.time}</td>
+                <td class="px-4 py-2.5 font-bold text-slate-900">${entry.distance.toFixed(1)} cm</td>
+                <td class="px-4 py-2.5 text-slate-500">${entry.threshold.toFixed(1)} cm</td>
+                <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded-full text-xs font-bold ${badgeClass}">${entry.state}</span></td>
+                <td class="px-4 py-2.5 font-bold ${isLowStock ? 'text-rose-600' : 'text-slate-400'}">${entry.buzzer}</td>
+            `;
+            tbody.insertBefore(tr, tbody.firstChild);
+        }
+
+        // --- 프리셋 버튼용 함수 ---
+        window.setSimulatedDistance = function(val) {
+            ensureAudioUnlocked();
+            updateUI(val, true);
+        };
+
+        // --- 이벤트 리스너 등록 ---
+        document.getElementById('distanceSlider').addEventListener('input', (e) => {
+            ensureAudioUnlocked();
+            updateUI(parseFloat(e.target.value), false);
+        });
+
+        document.getElementById('distanceSlider').addEventListener('change', (e) => {
+            updateUI(parseFloat(e.target.value), true);
+        });
+
+        document.getElementById('thresholdInput').addEventListener('change', (e) => {
+            const val = parseFloat(e.target.value);
+            if (!isNaN(val) && val >= 8 && val <= 20) {
+                thresholdDistance = val;
+                updateUI(currentDistance, false);
+                showToast(`부족 경고 기준값이 ${thresholdDistance}cm로 변경되었습니다.`, 'info');
+            }
+        });
+
+        document.getElementById('recordNowBtn').addEventListener('click', () => {
+            ensureAudioUnlocked();
+            updateUI(currentDistance, true);
+            showToast('현재 측정값이 기록되었습니다.', 'success');
+        });
+
+        document.getElementById('clearDataBtn').addEventListener('click', () => {
+            inventoryLogs = [];
+            lowStockAlertCount = 0;
+            lastAlertState = false;
+            document.getElementById('totalLogsText').textContent = '0';
+            document.getElementById('lowStockCountText').textContent = '0';
+            document.getElementById('avgDistanceText').textContent = '- cm';
+            document.getElementById('minDistanceText').textContent = '- cm';
+            document.getElementById('maxDistanceText').textContent = '- cm';
+            document.getElementById('logTableBody').innerHTML = '';
+            inventoryChart.data.labels = [];
+            inventoryChart.data.datasets[0].data = [];
+            inventoryChart.data.datasets[1].data = [];
+            inventoryChart.update();
+            showToast('모든 측정 데이터가 초기화되었습니다.', 'info');
+        });
+
+        // 자동 측정 시뮬레이션 토글
+        document.getElementById('autoSimBtn').addEventListener('click', () => {
+            ensureAudioUnlocked();
+            const btn = document.getElementById('autoSimBtn');
+            const icon = document.getElementById('autoSimIcon');
+            const text = document.getElementById('autoSimText');
+
+            if (isAutoSimulating) {
+                clearInterval(autoSimInterval);
+                isAutoSimulating = false;
+                btn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 transition';
+                icon.className = 'fa-solid fa-play';
+                text.textContent = '자동 측정 시작';
+            } else {
+                isAutoSimulating = true;
+                btn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 transition';
+                icon.className = 'fa-solid fa-stop';
+                text.textContent = '자동 측정 중지';
+                autoSimInterval = setInterval(() => {
+                    let next = currentDistance + (Math.random() * 2.2 - 0.3);
+                    if (next > 21) next = 4.5; // 다시 채워짐
+                    if (next < 3.5) next = 4.0;
+                    updateUI(next, true);
+                }, 1500);
+            }
+        });
+
+        // 부저 소리 켜기/끄기 토글
+        document.getElementById('soundToggleBtn').addEventListener('click', async () => {
+            await ensureAudioUnlocked();
+            isSoundEnabled = !isSoundEnabled;
+            const btn = document.getElementById('soundToggleBtn');
+            const icon = document.getElementById('soundIcon');
+            const text = document.getElementById('soundText');
+
+            if (isSoundEnabled) {
+                btn.className = 'px-3 py-2 rounded-xl text-sm font-semibold border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center gap-2 transition';
+                icon.className = 'fa-solid fa-volume-high text-blue-600';
+                text.textContent = '부저 소리 켜짐';
+                showToast('경고 부저 소리가 켜졌습니다.', 'success');
+                playBuzzerBeep();
+                updateBuzzerSoundLoop(currentDistance >= thresholdDistance);
+            } else {
+                btn.className = 'px-3 py-2 rounded-xl text-sm font-semibold border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center gap-2 transition';
+                icon.className = 'fa-solid fa-volume-xmark text-slate-400';
+                text.textContent = '부저 소리 꺼짐';
+                updateBuzzerSoundLoop(false);
+            }
+        });
+
+        // CSV 다운로드
+        document.getElementById('exportCsvBtn').addEventListener('click', () => {
+            if (inventoryLogs.length === 0) {
+                showToast('내보낼 데이터가 없습니다. 먼저 거리를 측정하세요.', 'warning');
+                return;
+            }
+            const header = ['번호,측정시간,측정거리(cm),기준값(cm),재고상태,부저알림'];
+            const rows = inventoryLogs.map(l => `${l.id},${l.time},${l.distance},${l.threshold},${l.state},${l.buzzer}`);
+            const csvContent = '\uFEFF' + header.concat(rows).join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `스마트재고_측정기록_${new Date().toISOString().slice(0,10)}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('CSV 파일이 다운로드되었습니다.', 'success');
+        });
+
+        // Web Serial API (아두이노 실제 연결)
+        document.getElementById('serialConnectBtn').addEventListener('click', async () => {
+            if (!('serial' in navigator)) {
+                showToast('이 브라우저는 시리얼 연결을 지원하지 않습니다. Chrome 또는 Edge를 사용해주세요.', 'warning');
+                return;
+            }
+            try {
+                serialPort = await navigator.serial.requestPort();
+                await serialPort.open({ baudRate: 9600 });
+                document.getElementById('modeBadge').textContent = '아두이노 연결됨';
+                document.getElementById('modeBadge').className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700';
+                showToast('아두이노와 연결되었습니다! 센서 값을 수신합니다.', 'success');
+
+                const textDecoder = new TextDecoderStream();
+                serialPort.readable.pipeTo(textDecoder.writable);
+                serialReader = textDecoder.readable.getReader();
+
+                let buffer = '';
+                while (true) {
+                    const { value, done } = await serialReader.read();
+                    if (done) break;
+                    buffer += value;
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop();
+                    for (const line of lines) {
+                        const num = parseFloat(line.trim());
+                        if (!isNaN(num) && num >= 1 && num <= 100) {
+                            updateUI(num, true);
+                        }
+                    }
+                }
+            } catch (err) {
+                console.log('시리얼 연결 취소 또는 오류:', err);
+            }
+        });
+
+        // 화면 첫 클릭/터치 시 자동으로 오디오 잠금 해제
+        document.addEventListener('pointerdown', ensureAudioUnlocked, { once: true });
+
+        // 페이지 로드 시 초기화
+        window.addEventListener('load', () => {
+            updateUI(5.0, true);
+        });
+    </script>
+</body>
+</html>
